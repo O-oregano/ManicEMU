@@ -15,7 +15,6 @@ jobs:
       - name: Descargar codigo con submodulos y LFS
         uses: actions/checkout@v4
         with:
-          # 👈 Tu usuario ya está puesto aquí
           repository: O-oregano/ManicEMU
           ref: main
           submodules: recursive
@@ -60,12 +59,13 @@ jobs:
         shell: bash
         run: |
           set +e
-          echo "Buscando el archivo .xcodeproj..."
-          PROJ_PATH=$(find . -name "*.xcodeproj" | head -1)
+          echo "Buscando el archivo ManicEmu.xcodeproj (ignorando dependencias)..."
+          # 👈 AQUÍ ESTÁ LA MAGIA: Busca específicamente el proyecto de la app
+          PROJ_PATH=$(find . -maxdepth 3 -name "ManicEmu.xcodeproj" | head -1)
           echo "Proyecto encontrado en: $PROJ_PATH"
           
           if [ -z "$PROJ_PATH" ]; then
-            echo "ERROR: No se encontro ningun archivo .xcodeproj."
+            echo "ERROR: No se encontro el archivo ManicEmu.xcodeproj."
             exit 1
           fi
           
