@@ -1,0 +1,127 @@
+name: Build Manic EMU IPA
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: "Maquina"
+        default: "macos-latest"
+
+jobs:
+  build:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 120
+    steps:
+      - name: Descargar codigo con submodulos y LFS
+        uses: actions/checkout@v4
+        with:
+          # 👈 Tu usuario ya está puesto aquí
+          repository: O-oregano/ManicEMU
+          ref: main
+          submodules: recursive
+          lfs: true
+
+      - name: Mostrar version de Xcode
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+
+      - name: Quitar pin roto de Device
+        run: |
+          python3 - <<'PY'
+          import json, glob
+          for p in glob.glob('**/Package.resolved', recursive=True):
+              if p.startswith('build/'):
+                  continue
+              try:
+                  d = json.load(open(p))
+                  pins = d['pins'] if 'pins' in d else d['object']['pins']
+                  keep = [x for x in pins if 'daiuno/device' not in json.dumps(x).lower()]
+                  print(p, len(pins), '->', len(keep))
+                  if 'pins' in d:
+                      d['pins'] = keep
+                  else:
+                      d['object']['pins'] = keep
+                  json.dump(d, open(p, 'w'), indent=2)
+              except Exception as e:
+                  print("Error procesando", p, e)
+          PY
+
+      - name: Parchear código (Evitar error de Xcode 26)
+        run: |
+          echo "Comentando lineas de codigo que requieren SDK mas nuevo..."
+          find . -name "DuoHingeKit.swift" -exec sed -i '' 's/^/\/\//g' {} + || true
+          find . -name "DuoLayoutKit.swift" -exec sed -i '' 's/^/\/\//g' {} + || true
+          find . -name "DuoTabletopKit.swift" -exec sed -i '' 's/^/\/\//g' {} + || true
+          find . -name "ApplicationSceneDelegate.swift" -exec sed -i '' '107s/^/\/\//; 279s/^/\/\//; 287s/^/\/\//' {} + || true
+          find . -name "PlayViewController.swift" -exec sed -i '' '2670,2681s/^/\/\//' {} + || true
+
+      - name: Compilar sin firmar
+        shell: bash
+        run: |
+          set +e
+          echo "Buscando el archivo .xcodeproj..."
+          PROJ_PATH=$(find . -name "*.xcodeproj" | head -1)
+          echo "Proyecto encontrado en: $PROJ_PATH"
+          
+          if [ -z "$PROJ_PATH" ]; then
+            echo "ERROR: No se encontro ningun archivo .xcodeproj."
+            exit 1
+          fi
+          
+          SCHEMES=$(xcodebuild -list -json -project "$PROJ_PATH" 2>/dev/null | python3 -c "import sys,json; print('\n'.join(json.load(sys.stdin)['project']['schemes']))" 2>/dev/null || echo "")
+          SCHEME=$(echo "$SCHEMES" | grep -i sideload | head -1)
+          
+          if [ -z "$SCHEME" ]; then 
+            SCHEME=$(echo "$SCHEMES" | head -1)
+          fi
+          
+          if [ -z "$SCHEME" ]; then
+            echo "ERROR: No se encontro ningun Esquema (Scheme) para compilar."
+            exit 1
+          fi
+          
+          echo "Usando esquema: $SCHEME"
+          
+          xcodebuild archive \
+            -project "$PROJ_PATH" \
+            -scheme "$SCHEME" \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath build/Manic.xcarchive \
+            -derivedDataPath build \
+            -skipPackagePluginValidation \
+            -skipMacroValidation \
+            SWIFT_ENABLE_EXPLICIT_MODULES=NO \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            > build.log 2>&1
+            
+          STATUS=$?
+          echo "Total de lineas con error: $(grep -c 'error:' build.log)"
+          grep 'error:' build.log | grep -v 'warning:' | awk '!s[$0]++' | cut -c1-260 | head -n 25
+          tail -n 2 build.log
+          exit $STATUS
+
+      - name: Empaquetar IPA
+        run: |
+          APP=$(find build/Manic.xcarchive/Products -maxdepth 3 -name '*.app' -type d | head -1)
+          echo "App encontrada: $APP"
+          
+          if [ -z "$APP" ] || [ ! -f "$APP/Info.plist" ]; then 
+            echo "ERROR: la app no esta completa, no se empaqueta"
+            exit 1
+          fi
+          
+          mkdir -p Payload && cp -R "$APP" Payload/
+          zip -qr ManicEMU-unsigned.ipa Payload
+          ls -lh ManicEMU-unsigned.ipa
+
+      - name: Subir IPA y log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: manic-build
+          path: |
+            ManicEMU-unsigned.ipa
+            build.log
+          if-no-files-found: warn
